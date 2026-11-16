@@ -3,9 +3,13 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { DOLLAR_TYPE_STORAGE_KEY } from './hooks/useDollarType';
+import { THEME_STORAGE_KEY } from './hooks/useTheme';
 import { RATES, jsonResponse, mockFetch } from './test/fetchMock';
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  delete document.documentElement.dataset.theme;
+});
 
 describe('App', () => {
   it('switches tabs with clicks and arrow keys', async () => {
@@ -40,11 +44,33 @@ describe('App', () => {
     expect(screen.getByLabelText('Tipo de dólar')).toHaveValue('blue');
   });
 
+  it('clicking a rate card updates the global selector', async () => {
+    mockFetch(jsonResponse(RATES));
+    render(<App />);
+
+    await userEvent.click(await screen.findByRole('button', { name: /^MEP/ }));
+    expect(screen.getByLabelText('Tipo de dólar')).toHaveValue('bolsa');
+    expect(screen.getByRole('article', { name: 'Dólar MEP' })).toBeInTheDocument();
+  });
+
   it('ignores an invalid stored dollar type', () => {
     mockFetch(jsonResponse(RATES));
     localStorage.setItem(DOLLAR_TYPE_STORAGE_KEY, 'nope');
     render(<App />);
 
     expect(screen.getByLabelText('Tipo de dólar')).toHaveValue('oficial');
+  });
+
+  it('toggles and remembers the theme', async () => {
+    mockFetch(jsonResponse(RATES));
+    render(<App />);
+
+    // jsdom has no matchMedia, so the system theme resolves to light.
+    await userEvent.click(screen.getByRole('button', { name: 'Usar tema oscuro' }));
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('dark');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Usar tema claro' }));
+    expect(document.documentElement.dataset.theme).toBe('light');
   });
 });

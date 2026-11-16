@@ -1,3 +1,5 @@
+import { AlertIcon } from './icons';
+
 interface Props {
   message: string;
   onRetry?: () => void;
@@ -6,9 +8,10 @@ interface Props {
 export function ErrorMessage({ message, onRetry }: Props) {
   return (
     <div className="error" role="alert">
-      <span>{message}</span>
+      <AlertIcon className="error__icon" />
+      <span className="error__text">{message}</span>
       {onRetry && (
-        <button type="button" className="button button--secondary" onClick={onRetry}>
+        <button type="button" className="button button--ghost" onClick={onRetry}>
           Reintentar
         </button>
       )}

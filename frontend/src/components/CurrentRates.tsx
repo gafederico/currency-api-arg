@@ -1,56 +1,140 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, type CSSProperties } from 'react';
 import { getDollarRates, type DollarRate } from '../api';
 import { dollarLabel, isDollarType, type DollarType } from '../constants';
 import { useRequest } from '../hooks/useRequest';
-import { formatDateTime, formatMoney } from '../utils';
+import { formatMoney, formatPercent, formatTime } from '../utils';
+import { AnimatedMoney } from './AnimatedMoney';
 import { ErrorMessage } from './ErrorMessage';
+import { RefreshIcon } from './icons';
 
 interface Props {
   selected: DollarType;
+  onSelect: (type: DollarType) => void;
 }
 
-export function CurrentRates({ selected }: Props) {
-  const { status, data: rates, error, run } = useRequest<DollarRate[]>();
+const rateName = (rate: DollarRate) => (isDollarType(rate.casa) ? dollarLabel(rate.casa) : rate.nombre);
 
+function GapBadge({ rate, oficial }: { rate: DollarRate; oficial?: DollarRate }) {
+  if (!oficial) return null;
+  if (rate.casa === 'oficial') return <span className="badge badge--neutral">Referencia</span>;
+  const gap = rate.venta / oficial.venta - 1;
+  return (
+    <span className={`badge ${gap >= 0 ? 'badge--up' : 'badge--down'}`} title="Brecha contra el oficial (venta)">
+      {formatPercent(gap)}
+    </span>
+  );
+}
+
+function RatesSkeleton() {
+  return (
+    <div aria-hidden="true">
+      <div className="hero skeleton skeleton--hero" />
+      <div className="rates-grid">
+        {Array.from({ length: 6 }, (_, i) => (
+          <div key={i} className="skeleton skeleton--rate" />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function CurrentRates({ selected, onSelect }: Props) {
+  const { status, data: rates, error, run } = useRequest<DollarRate[]>();
   const load = useCallback(() => run((signal) => getDollarRates(signal)), [run]);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  return (
-    <section className="card">
-      <h2>💵 Cotizaciones del día</h2>
+  const loading = status === 'loading';
+  const oficial = rates?.find((r) => r.casa === 'oficial');
+  const hero = rates?.find((r) => r.casa === selected) ?? rates?.[0];
+  const lastUpdate = rates?.reduce<string | null>(
+    (latest, r) => (!latest || r.fechaActualizacion > latest ? r.fechaActualizacion : latest),
+    null,
+  );
 
-      {status === 'loading' && !rates && <p className="muted" role="status">Cargando cotizaciones…</p>}
+  return (
+    <section className="panel" aria-labelledby="rates-title">
+      <div className="panel__head">
+        <div>
+          <h2 id="rates-title">Cotizaciones</h2>
+          {lastUpdate && <p className="muted small">Última actualización {formatTime(lastUpdate)} hs</p>}
+        </div>
+        <button
+          type="button"
+          className={`icon-button${loading ? ' is-spinning' : ''}`}
+          onClick={load}
+          disabled={loading}
+          aria-label="Actualizar cotizaciones"
+          title="Actualizar"
+        >
+          <RefreshIcon />
+        </button>
+      </div>
+
+      {loading && !rates && (
+        <>
+          <p className="visually-hidden" role="status">
+            Cargando cotizaciones…
+          </p>
+          <RatesSkeleton />
+        </>
+      )}
       {status === 'error' && <ErrorMessage message={error} onRetry={load} />}
 
-      {rates && (
-        <ul className="rates-grid" aria-busy={status === 'loading'}>
-          {rates.map((rate) => {
-            const isSelected = rate.casa === selected;
-            return (
-              <li
-                key={rate.casa}
-                className={`rate-card${isSelected ? ' rate-card--selected' : ''}`}
-                aria-current={isSelected ? 'true' : undefined}
-              >
-                <h3 className="rate-card__title">{isDollarType(rate.casa) ? dollarLabel(rate.casa) : rate.nombre}</h3>
-                <dl className="rate-card__prices">
-                  <div>
-                    <dt>Compra</dt>
-                    <dd>{formatMoney(rate.compra)}</dd>
-                  </div>
-                  <div>
-                    <dt>Venta</dt>
-                    <dd>{formatMoney(rate.venta)}</dd>
-                  </div>
-                </dl>
-                <small className="muted">Actualizado: {formatDateTime(rate.fechaActualizacion)}</small>
-              </li>
-            );
-          })}
-        </ul>
+      {rates && hero && (
+        <div className={loading ? 'is-refreshing' : undefined} aria-busy={loading}>
+          <article className="hero" key={hero.casa} aria-label={`Dólar ${rateName(hero)}`}>
+            <div className="hero__top">
+              <span className="hero__label">Dólar {rateName(hero)}</span>
+              <GapBadge rate={hero} oficial={oficial} />
+            </div>
+            <div className="hero__price">
+              <AnimatedMoney value={hero.venta} />
+              <span className="hero__unit">venta</span>
+            </div>
+            <dl className="hero__meta">
+              <div>
+                <dt>Compra</dt>
+                <dd className="num">{formatMoney(hero.compra)}</dd>
+              </div>
+              <div>
+                <dt>Spread</dt>
+                <dd className="num">{formatMoney(hero.venta - hero.compra)}</dd>
+              </div>
+              <div>
+                <dt>Actualizado</dt>
+                <dd className="num">{formatTime(hero.fechaActualizacion)} hs</dd>
+              </div>
+            </dl>
+          </article>
+
+          <ul className="rates-grid" aria-label="Todos los tipos de dólar">
+            {rates.map((rate, i) => {
+              const isSelected = rate.casa === selected;
+              const selectable = isDollarType(rate.casa);
+              return (
+                <li key={rate.casa} style={{ '--i': i } as CSSProperties}>
+                  <button
+                    type="button"
+                    className="rate"
+                    aria-pressed={isSelected}
+                    disabled={!selectable}
+                    onClick={() => isDollarType(rate.casa) && onSelect(rate.casa)}
+                  >
+                    <span className="rate__top">
+                      <span className="rate__name">{rateName(rate)}</span>
+                      <GapBadge rate={rate} oficial={oficial} />
+                    </span>
+                    <span className="rate__price num">{formatMoney(rate.venta)}</span>
+                    <span className="rate__sub muted num">Compra {formatMoney(rate.compra)}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       )}
     </section>
   );

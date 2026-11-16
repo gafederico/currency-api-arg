@@ -11,10 +11,18 @@ export interface DollarRate {
   fechaActualizacion: string;
 }
 
+export interface SeriesPoint {
+  date: string;
+  value: number;
+}
+
 export interface AverageResponse {
   average: number;
   days: number;
   type: DollarType;
+  min: number;
+  max: number;
+  series: SeriesPoint[];
 }
 
 export interface ConvertResponse {

@@ -1,6 +1,6 @@
 # CurrencyAPI Argentina Fullstack
 
-A complete Full Stack solution built with **Python (FastAPI)** and **React (TypeScript)** to track Argentine currency exchange rates (Official, Blue, MEP, CCL), calculate historical averages, and perform universal conversions.
+A complete Full Stack solution built with **Python (FastAPI)** and **React (TypeScript)** to track Argentine currency exchange rates (Official, Blue, MEP, CCL and more), explore historical prices, and perform universal conversions.
 
 ![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=for-the-badge&logo=fastapi)
 ![Python](https://img.shields.io/badge/python-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54)
@@ -12,20 +12,24 @@ A complete Full Stack solution built with **Python (FastAPI)** and **React (Type
 ## 🚀 Features
 
 ### Backend (Python)
-- **Real-time Rates**: Live buy/sell prices for all dollar types via `dolarapi.com`.
-- **Historical Analysis**: "LINQ-style" average calculation over custom date ranges.
-- **Universal Converter**: Smart conversion (e.g., USD -> EUR) using specific Argentine exchange rates.
-- **Async Core**: Built on `httpx` for non-blocking high performance.
+- **Real-time Rates**: Live buy/sell prices for every dollar type and for EUR, BRL, CLP and UYU via [dolarapi.com](https://dolarapi.com).
+- **Historical Analysis**: Average, min, max and the daily series over any range within the **last 4 years**, via [argentinadatos.com](https://argentinadatos.com). History is cached in memory for 1 hour per dollar type.
+- **Universal Converter**: Converts between ARS, USD, EUR, BRL, CLP and UYU, using the chosen dollar type for USD legs.
+- **Friendly aliases**: `mep` → `bolsa`, `ccl` → `contadoconliqui`, accepted everywhere.
+- **Clear errors**: `422` for invalid input, `404` when there's no data, `502`/`504` when an upstream service fails or times out.
+- **Async Core**: Shared `httpx` client for non-blocking performance.
 
 ### Frontend (React + TS)
-- **Dashboard**: Card-based view of all current exchange rates.
-- **Interactive Tools**: Date pickers for historical analysis and a universal currency converter.
-- **Responsive UI**: Adapts to mobile and desktop with a modern dark mode.
+- **Global dollar type**: Pick Oficial, Blue, MEP, CCL, etc. once; every view uses it (remembered between visits).
+- **Rates dashboard**: Highlighted card for the selected dollar, plus every type with its gap against the official rate.
+- **Historical chart**: Presets (1M to 4A) or a custom range, key stats and a lightweight SVG chart with tooltip and keyboard navigation.
+- **Live converter**: Converts as you type (accepts `1.500,50`), showing the unit rate used.
+- **Light / dark theme**, responsive layout, accessible tabs and controls, subtle animations that respect *reduced motion*.
 
 ## 🛠️ Tech Stack
 
-* **Backend:** FastAPI, Python 3.10+, Uvicorn, Pytest.
-* **Frontend:** React 18, TypeScript, Vite, CSS Modules/Grid.
+* **Backend:** FastAPI, Python 3.10+, httpx, Uvicorn, Pytest.
+* **Frontend:** React 19, TypeScript, Vite, plain CSS (design tokens), Vitest + Testing Library. No chart/UI libraries.
 
 ---
 
@@ -66,6 +70,8 @@ cd frontend
 npm install
 ```
 
+The frontend calls the API at `http://127.0.0.1:8000` by default. To point it elsewhere, copy `frontend/.env.example` to `frontend/.env.local` and set `VITE_API_URL`.
+
 ---
 
 ## 🏃 Running the App
@@ -96,36 +102,67 @@ Visit **`http://localhost:5173`** to use the application.
 
 The API provides auto-generated documentation via Swagger UI at `http://127.0.0.1:8000/docs`.
 
+**Dollar types:** `oficial`, `blue`, `bolsa` (alias `mep`), `contadoconliqui` (alias `ccl`), `mayorista`, `cripto`, `tarjeta`. Case-insensitive.
+
 ### GET `/current`
 
 Returns current rates.
 
-* `type`: (Optional) `oficial`, `blue`, `bolsa`, `ccl`, `cripto`, `tarjeta`.
+* `type`: (Optional, default `oficial`) A dollar type, or a currency: `eur`, `brl`, `clp`, `uyu`.
 * **Tip:** Use `type=usd` to get **all** dollar rates at once.
 
 ### GET `/average`
 
-Returns the average price for a range.
+Returns stats for a date range (only the **last 4 years** are available).
 
-* `dateStart`: (Required) `YYYY-MM-DD` (Standard ISO Date).
-* `dateEnd`: (Required) `YYYY-MM-DD` (Standard ISO Date).
-* `type`: `oficial`, `blue`, etc.
+* `dateStart`: (Required) `YYYY-MM-DD`. Must not be older than 4 years.
+* `dateEnd`: (Required) `YYYY-MM-DD`. Must be on or after `dateStart`.
+* `type`: (Optional, default `oficial`) Dollar type.
+
+```json
+{
+  "average": 1475.65,
+  "days": 366,
+  "type": "oficial",
+  "min": 1380.0,
+  "max": 1570.0,
+  "series": [{ "date": "2025-11-16", "value": 1420.0 }, "..."]
+}
+```
 
 ### GET `/convert`
 
-Universal currency converter.
+Universal currency converter (goes through ARS: the origin is sold at its buy price, the target is bought at its sell price).
 
-* `amount`: Float amount to convert.
-* `origin` / `target`: `USD`, `ARS`, `EUR`, `BRL`, `CLP`, `UYU`.
-* `dollar_type`: Which dollar rate to use for the conversion (e.g., `blue` vs `oficial`).
+* `amount`: Number greater than 0.
+* `origin` / `target`: `ARS`, `USD`, `EUR`, `BRL`, `CLP`, `UYU`.
+* `dollar_type`: (Optional, default `oficial`) Dollar type used for USD legs.
+
+```json
+{ "from": "100.0 USD", "to": "152500.0 ARS", "result": 152500.0, "using_dollar_type": "oficial" }
+```
 
 ---
 
 ## 🧪 Testing
 
-Integration tests are available for the backend logic.
+### Backend
+
+Most tests are integration tests that call dolarapi.com and argentinadatos.com, so they need an internet connection. Validation, cache and error-handling tests mock the upstream services.
 
 ```bash
 cd backend
+pip install pytest
 pytest -s
+```
+
+### Frontend
+
+Unit and component tests with Vitest + Testing Library (no backend needed; the API is mocked).
+
+```bash
+cd frontend
+npm test            # single run
+npm run test:watch  # watch mode
+npm run lint
 ```

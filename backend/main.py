@@ -210,5 +210,6 @@ async def convert(
     return {
         "from": f"{amount} {origin.upper()}",
         "to": f"{round(converted, 2)} {target.upper()}",
+        "result": round(converted, 2),
         "using_dollar_type": casa,
     }

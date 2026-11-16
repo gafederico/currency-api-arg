@@ -81,6 +81,7 @@ async def test_convert_other_currencies(ac, origin, target):
     assert response.status_code == 200
     data = response.json()
     assert data["to"].endswith(target)
+    assert data["result"] > 0
     assert data["using_dollar_type"] == "contadoconliqui"
 
 

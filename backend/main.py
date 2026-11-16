@@ -1,108 +1,214 @@
-from fastapi import FastAPI, HTTPException, Query
-import httpx
+import asyncio
+import time
+from contextlib import asynccontextmanager
+from datetime import date, timedelta
 from statistics import mean
-from datetime import date, datetime
+
+import httpx
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI()
+# --- Configuration -----------------------------------------------------------
+
+BASE_URL = "https://dolarapi.com/v1"
+HISTORICAL_URL = "https://api.argentinadatos.com/v1/cotizaciones/dolares"
+HTTP_TIMEOUT = httpx.Timeout(10.0)
+
+# Historical data: only the last N years can be queried, and each dollar
+# type's series is cached in memory for CACHE_TTL_SECONDS.
+HISTORY_MAX_YEARS = 4
+CACHE_TTL_SECONDS = 60 * 60
+
+# Dollar types ("casas") as named by dolarapi.com and argentinadatos.com.
+DOLLAR_TYPES = {"oficial", "blue", "bolsa", "contadoconliqui", "mayorista", "cripto", "tarjeta"}
+# User-friendly aliases -> canonical casa.
+DOLLAR_ALIASES = {"mep": "bolsa", "ccl": "contadoconliqui"}
+
+# Non-dollar currencies available at dolarapi.com/v1/cotizaciones/{code}.
+OTHER_CURRENCIES = {"eur", "brl", "clp", "uyu"}
+SUPPORTED_CURRENCIES = {"ars", "usd"} | OTHER_CURRENCIES
+
+
+# --- App & HTTP client ---------------------------------------------------------
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT, headers={"User-Agent": "currency-api-arg"}) as client:
+        app.state.http = client
+        yield
+
+
+app = FastAPI(title="Currency API Argentina", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],  # React dev server
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],  # React dev server
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Configuration
-BASE_URL = "https://dolarapi.com/v1"
-HISTORICAL_URL = "https://api.argentinadatos.com/v1/cotizaciones/dolares/"
 
-# Map for user convenience
-MONEDA_MAP = {
-    "usd": "dolares",
-    "eur": "cotizaciones/eur",
-    "brl": "cotizaciones/real",
-    "clp": "cotizaciones/chile",
-    "uyu": "cotizaciones/uruguay"
-}
+# --- Helpers -----------------------------------------------------------------
+
+def normalize_dollar_type(value: str) -> str:
+    """Resolve aliases (mep, ccl) and validate the dollar type."""
+    key = value.strip().lower()
+    casa = DOLLAR_ALIASES.get(key, key)
+    if casa not in DOLLAR_TYPES:
+        valid = sorted(DOLLAR_TYPES | DOLLAR_ALIASES.keys())
+        raise HTTPException(status_code=422, detail=f"Unknown dollar type '{value}'. Valid: {', '.join(valid)}")
+    return casa
+
+
+def normalize_currency(value: str) -> str:
+    key = value.strip().lower()
+    if key not in SUPPORTED_CURRENCIES:
+        valid = ", ".join(sorted(c.upper() for c in SUPPORTED_CURRENCIES))
+        raise HTTPException(status_code=422, detail=f"Unsupported currency '{value}'. Valid: {valid}")
+    return key
+
+
+def currency_path(currency: str, dollar_type: str) -> str:
+    """dolarapi.com path for a currency's ARS quote (USD depends on the dollar type)."""
+    return f"dolares/{dollar_type}" if currency == "usd" else f"cotizaciones/{currency}"
+
+
+async def get_json(url: str):
+    """GET an upstream URL, translating upstream failures into meaningful HTTP errors."""
+    client: httpx.AsyncClient = app.state.http
+    try:
+        response = await client.get(url)
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail="Upstream rates service timed out.")
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="Could not reach upstream rates service.")
+
+    if response.status_code == 404:
+        raise HTTPException(status_code=404, detail="Rate not found upstream.")
+    if response.status_code != 200:
+        raise HTTPException(status_code=502, detail=f"Upstream rates service returned {response.status_code}.")
+    return response.json()
+
 
 async def fetch_rate(path: str):
-    async with httpx.AsyncClient() as client:
-        response = await client.get(f"{BASE_URL}/{path}")
-        if response.status_code != 200:
-            raise HTTPException(status_code=404, detail="Currency or Type not found")
-        return response.json()
+    return await get_json(f"{BASE_URL}/{path}")
+
+
+# casa -> (fetched_at monotonic, [(date, venta), ...])
+_history_cache: dict[str, tuple[float, list[tuple[date, float]]]] = {}
+_history_lock = asyncio.Lock()
+
+
+def history_floor() -> date:
+    today = date.today()
+    try:
+        return today.replace(year=today.year - HISTORY_MAX_YEARS)
+    except ValueError:  # Feb 29 -> Feb 28
+        return today.replace(year=today.year - HISTORY_MAX_YEARS, day=28)
+
+
+async def get_history(casa: str) -> list[tuple[date, float]]:
+    """Daily sell prices for one casa (last HISTORY_MAX_YEARS years), cached in memory."""
+    cached = _history_cache.get(casa)
+    if cached and time.monotonic() - cached[0] < CACHE_TTL_SECONDS:
+        return cached[1]
+
+    async with _history_lock:
+        # Another request may have refreshed the cache while we waited.
+        cached = _history_cache.get(casa)
+        if cached and time.monotonic() - cached[0] < CACHE_TTL_SECONDS:
+            return cached[1]
+
+        # Per-casa endpoint: ~0.5 MB instead of ~3 MB for every casa.
+        data = await get_json(f"{HISTORICAL_URL}/{casa}")
+        floor = history_floor()
+        series = []
+        for d in data:
+            day = date.fromisoformat(d["fecha"])
+            if day >= floor:
+                series.append((day, d["venta"]))
+        _history_cache[casa] = (time.monotonic(), series)
+        return series
+
+
+# --- Endpoints -----------------------------------------------------------------
 
 @app.get("/current")
-async def get_current(type: str = "oficial"):
-    """Fetch current prices for a specific dollar type or other currencies."""
-    # If user asks for 'eur' or 'brl' directly in the type
-    path = MONEDA_MAP.get(type.lower(), f"dolares/{type.lower()}")
-    return await fetch_rate(path)
+async def get_current(kind: str = Query("oficial", alias="type")):
+    """
+    Current quote.
+    - `usd`: every dollar type.
+    - A dollar type (`oficial`, `blue`, `mep`/`bolsa`, `ccl`/`contadoconliqui`, ...).
+    - Another currency (`eur`, `brl`, `clp`, `uyu`).
+    """
+    key = kind.strip().lower()
+    if key == "usd":
+        return await fetch_rate("dolares")
+    if key in OTHER_CURRENCIES:
+        return await fetch_rate(f"cotizaciones/{key}")
+    return await fetch_rate(f"dolares/{normalize_dollar_type(key)}")
+
 
 @app.get("/average")
-async def get_average(dateStart: date, dateEnd: date, type: str = "oficial"):
-    """Calculates historical average using LINQ-style comprehensions."""
-    # Map user-friendly types to API types
-    casa_map = {"ccl": "contadoconliqui", "mep": "bolsa"}
-    casa = casa_map.get(type.lower(), type.lower())
+async def get_average(
+    date_start: date = Query(alias="dateStart"),
+    date_end: date = Query(alias="dateEnd"),
+    kind: str = Query("oficial", alias="type"),
+):
+    """Average sell price of a dollar type over a date range (max. last 4 years)."""
+    if date_start > date_end:
+        raise HTTPException(status_code=422, detail="dateStart must be on or before dateEnd.")
+    floor = history_floor()
+    if date_start < floor:
+        raise HTTPException(
+            status_code=422,
+            detail=f"History is limited to the last {HISTORY_MAX_YEARS} years (dateStart >= {floor.isoformat()}).",
+        )
 
-    async with httpx.AsyncClient() as client:
-        r = await client.get(HISTORICAL_URL, headers={"User-Agent": "FastAPI-App"})
-        r.raise_for_status()
-        data = r.json()
+    casa = normalize_dollar_type(kind)
+    prices = [venta for day, venta in await get_history(casa) if date_start <= day <= date_end]
 
-        prices = [
-            d["venta"] for d in data 
-            if d["casa"] == casa and 
-            dateStart <= datetime.strptime(d["fecha"], "%Y-%m-%d").date() <= dateEnd
-        ]
+    if not prices:
+        raise HTTPException(status_code=404, detail="No records found.")
 
-        if not prices:
-            raise HTTPException(status_code=404, detail="No records found.")
-            
-        return {
-            "average": round(mean(prices), 2),
-            "days": len(prices),
-            "type": type.lower()
-        }
+    return {
+        "average": round(mean(prices), 2),
+        "days": len(prices),
+        "type": casa,
+    }
+
 
 @app.get("/convert")
 async def convert(
-    amount: float, 
-    origin: str, 
-    target: str, 
-    dollar_type: str = "oficial"
+    amount: float = Query(gt=0),
+    origin: str = Query(),
+    target: str = Query(),
+    dollar_type: str = "oficial",
 ):
     """
-    Universal Converter. 
-    Examples: 
-    - USD to EUR: Uses dollar_type for USD->ARS, then ARS->EUR.
-    - ARS to USD: Uses dollar_type for ARS->USD.
+    Universal converter, going through ARS.
+    - USD legs use `dollar_type` (oficial, blue, mep, ccl, ...).
+    - Origin is sold at its buy price (`compra`); target is bought at its sell price (`venta`).
     """
-    origin, target = origin.lower(), target.lower()
-    
-    # 1. Get ARS values for both
-    # For USD, we use the specific dollar_type (Blue, Oficial, etc.)
-    rate_origin_ars = 1.0
-    rate_target_ars = 1.0
+    origin, target = normalize_currency(origin), normalize_currency(target)
+    casa = normalize_dollar_type(dollar_type)
 
-    if origin != "ars":
-        path = f"dolares/{dollar_type}" if origin == "usd" else MONEDA_MAP.get(origin, f"cotizaciones/{origin}")
-        data = await fetch_rate(path)
-        rate_origin_ars = data["compra"] # We sell the origin currency to get ARS
+    async def ars_rate(currency: str, field: str) -> float:
+        if currency == "ars":
+            return 1.0
+        data = await fetch_rate(currency_path(currency, casa))
+        return data[field]
 
-    if target != "ars":
-        path = f"dolares/{dollar_type}" if target == "usd" else MONEDA_MAP.get(target, f"cotizaciones/{target}")
-        data = await fetch_rate(path)
-        rate_target_ars = data["venta"] # We use ARS to buy the target currency
+    rate_origin_ars, rate_target_ars = await asyncio.gather(
+        ars_rate(origin, "compra"),
+        ars_rate(target, "venta"),
+    )
 
-    # 2. Calculate: (Amount * Origin_in_ARS) / Target_in_ARS
-    converted = (amount * rate_origin_ars) / rate_target_ars
+    converted = amount * rate_origin_ars / rate_target_ars
 
     return {
         "from": f"{amount} {origin.upper()}",
         "to": f"{round(converted, 2)} {target.upper()}",
-        "using_dollar_type": dollar_type
+        "using_dollar_type": casa,
     }

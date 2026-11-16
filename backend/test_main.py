@@ -147,7 +147,15 @@ async def test_history_is_cached_and_trimmed(ac, fake_upstream):
     second = await ac.get(url)
 
     assert first.status_code == second.status_code == 200
-    assert first.json() == {"average": 300, "days": 2, "type": "blue"}
+    today = date.today().isoformat()
+    assert first.json() == {
+        "average": 300,
+        "days": 2,
+        "type": "blue",
+        "min": 200,
+        "max": 400,
+        "series": [{"date": today, "value": 200}, {"date": today, "value": 400}],
+    }
     assert fake_upstream == [f"{main.HISTORICAL_URL}/blue"]  # fetched once, per-casa endpoint
     assert all(day >= main.history_floor() for day, _ in main._history_cache["blue"][1])
 

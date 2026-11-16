@@ -167,15 +167,19 @@ async def get_average(
         )
 
     casa = normalize_dollar_type(kind)
-    prices = [venta for day, venta in await get_history(casa) if date_start <= day <= date_end]
+    points = [(day, venta) for day, venta in await get_history(casa) if date_start <= day <= date_end]
 
-    if not prices:
+    if not points:
         raise HTTPException(status_code=404, detail="No records found.")
 
+    prices = [venta for _, venta in points]
     return {
         "average": round(mean(prices), 2),
         "days": len(prices),
         "type": casa,
+        "min": min(prices),
+        "max": max(prices),
+        "series": [{"date": day.isoformat(), "value": venta} for day, venta in points],
     }
 
 

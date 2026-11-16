@@ -15,8 +15,6 @@ A complete Full Stack solution built with **Python (FastAPI)** and **React (Type
 - **Real-time Rates**: Live buy/sell prices for every dollar type and for EUR, BRL, CLP and UYU via [dolarapi.com](https://dolarapi.com).
 - **Historical Analysis**: Average, min, max and the daily series over any range within the **last 4 years**, via [argentinadatos.com](https://argentinadatos.com). History is cached in memory for 1 hour per dollar type.
 - **Universal Converter**: Converts between ARS, USD, EUR, BRL, CLP and UYU, using the chosen dollar type for USD legs.
-- **Friendly aliases**: `mep` → `bolsa`, `ccl` → `contadoconliqui`, accepted everywhere.
-- **Clear errors**: `422` for invalid input, `404` when there's no data, `502`/`504` when an upstream service fails or times out.
 - **Async Core**: Shared `httpx` client for non-blocking performance.
 
 ### Frontend (React + TS)

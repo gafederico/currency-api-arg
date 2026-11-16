@@ -1,52 +1,92 @@
-import { useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { getAverage, type AverageResponse } from '../api';
+import { HISTORY_MAX_YEARS, dollarLabel, type DollarType } from '../constants';
+import { useRequest } from '../hooks/useRequest';
+import { addMonths, formatMoney, historyFloor, toISODate } from '../utils';
+import { ErrorMessage } from './ErrorMessage';
 
-// Interface ajustada al JSON real de Python
-interface AverageResponse {
-  average: number;
-  days: number; // Corregido: antes era total_days
-  type: string;
+interface Props {
+  dollarType: DollarType;
 }
 
-export function HistoricalAverage() {
-  const [dateStart, setDateStart] = useState<string>('2025-11-01');
-  const [dateEnd, setDateEnd] = useState<string>('2025-11-30');
-  const [data, setData] = useState<AverageResponse | null>(null);
-  const [loading, setLoading] = useState<boolean>(false);
+export function HistoricalAverage({ dollarType }: Props) {
+  const today = new Date();
+  const maxDate = toISODate(today);
+  const minDate = toISODate(historyFloor(today));
 
-  const fetchData = async () => {
-    setLoading(true);
-    try {
-      const response = await fetch(
-        `http://127.0.0.1:8000/average?dateStart=${dateStart}&dateEnd=${dateEnd}&type=oficial`
-      );
-      if (!response.ok) throw new Error('Error en API');
-      const result = await response.json();
-      setData(result);
-    } catch (error) {
-      console.error(error);
-      alert('Error al buscar promedio');
-    } finally {
-      setLoading(false);
-    }
+  const [dateStart, setDateStart] = useState(() => toISODate(addMonths(today, -1)));
+  const [dateEnd, setDateEnd] = useState(maxDate);
+  const [formError, setFormError] = useState<string | null>(null);
+  const { status, data, error, run, reset } = useRequest<AverageResponse>();
+
+  // A result computed for another dollar type would be misleading.
+  useEffect(() => {
+    reset();
+  }, [dollarType, reset]);
+
+  const invalid = (message: string) => {
+    reset();
+    setFormError(message);
   };
 
-  return (
-    <div className="card">
-      <h2>📅 Promedio Histórico</h2>
-      <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', marginBottom: '1rem' }}>
-        <input type="date" value={dateStart} onChange={(e) => setDateStart(e.target.value)} />
-        <input type="date" value={dateEnd} onChange={(e) => setDateEnd(e.target.value)} />
-      </div>
-      <button onClick={fetchData} disabled={loading}>
-        {loading ? 'Calculando...' : 'Calcular'}
-      </button>
+  const onSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!dateStart || !dateEnd) return invalid('Completá ambas fechas.');
+    if (dateStart > dateEnd) return invalid('La fecha de inicio debe ser anterior o igual a la de fin.');
+    if (dateStart < minDate) return invalid(`Solo hay datos de los últimos ${HISTORY_MAX_YEARS} años.`);
+    setFormError(null);
+    run((signal) => getAverage({ dateStart, dateEnd, type: dollarType }, signal));
+  };
 
-      {data && (
-        <div style={{ marginTop: '20px' }}>
-          <p>Promedio: <strong>${data.average}</strong></p>
-          <p>Días analizados: {data.days}</p>
+  const loading = status === 'loading';
+
+  return (
+    <section className="card">
+      <h2>📅 Promedio histórico</h2>
+      <p className="muted">
+        Promedio del precio de venta del dólar <strong>{dollarLabel(dollarType)}</strong> (últimos{' '}
+        {HISTORY_MAX_YEARS} años como máximo).
+      </p>
+
+      <form className="form" onSubmit={onSubmit} noValidate>
+        <div className="form__row">
+          <label className="field">
+            <span className="field__label">Desde</span>
+            <input
+              type="date"
+              value={dateStart}
+              min={minDate}
+              max={maxDate}
+              onChange={(e) => setDateStart(e.target.value)}
+            />
+          </label>
+          <label className="field">
+            <span className="field__label">Hasta</span>
+            <input
+              type="date"
+              value={dateEnd}
+              min={minDate}
+              max={maxDate}
+              onChange={(e) => setDateEnd(e.target.value)}
+            />
+          </label>
+        </div>
+        <button type="submit" className="button" disabled={loading}>
+          {loading ? 'Calculando…' : 'Calcular'}
+        </button>
+      </form>
+
+      {formError && <ErrorMessage message={formError} />}
+      {status === 'error' && <ErrorMessage message={error} />}
+
+      {status === 'success' && (
+        <div className="result" aria-live="polite">
+          <p className="result__value">{formatMoney(data.average)}</p>
+          <p className="muted">
+            Promedio {dollarLabel(data.type)} · {data.days} {data.days === 1 ? 'día' : 'días'} con cotización
+          </p>
         </div>
       )}
-    </div>
+    </section>
   );
 }

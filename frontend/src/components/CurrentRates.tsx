@@ -1,72 +1,57 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect } from 'react';
+import { getDollarRates, type DollarRate } from '../api';
+import { dollarLabel, isDollarType, type DollarType } from '../constants';
+import { useRequest } from '../hooks/useRequest';
+import { formatDateTime, formatMoney } from '../utils';
+import { ErrorMessage } from './ErrorMessage';
 
-// Definimos la estructura de CADA tarjeta de dólar
-interface DollarRate {
-  casa: string;
-  nombre: string;
-  compra: number;
-  venta: number;
-  fechaActualizacion: string;
+interface Props {
+  selected: DollarType;
 }
 
-export function CurrentRates() {
-  // Ahora el estado es un ARRAY (lista) de DollarRate
-  const [rates, setRates] = useState<DollarRate[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+export function CurrentRates({ selected }: Props) {
+  const { status, data: rates, error, run } = useRequest<DollarRate[]>();
+
+  const load = useCallback(() => run((signal) => getDollarRates(signal)), [run]);
 
   useEffect(() => {
-    // Pedimos "type=usd" para que traiga TODOS los dólares
-    fetch('http://127.0.0.1:8000/current?type=usd')
-      .then(res => res.json())
-      .then(data => {
-        setRates(data);
-        setLoading(false);
-      })
-      .catch(err => {
-        console.error(err);
-        setLoading(false);
-      });
-  }, []);
-
-  if (loading) return <p>Cargando cotizaciones...</p>;
+    load();
+  }, [load]);
 
   return (
-    <div className="card-container">
-      <h2>💵 Cotizaciones del Día</h2>
-      
-      <div className="rates-grid">
-        
-        {rates.map((rate) => (
-          <div 
-            key={rate.casa} 
-            style={{ 
-              border: '1px solid #444', 
-              borderRadius: '8px', 
-              padding: '15px',
-              backgroundColor: '#2a2a2a',
-              boxShadow: '0 4px 6px rgba(0,0,0,0.3)'
-            }}
-          >
-            <h3 style={{ color: '#646cff', marginBottom: '10px' }}>{rate.nombre}</h3>
-            
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.9em' }}>
-              <div>
-                <span style={{ display: 'block', opacity: 0.7 }}>Compra</span>
-                <strong style={{ fontSize: '1.2em' }}>${rate.compra}</strong>
-              </div>
-              <div>
-                <span style={{ display: 'block', opacity: 0.7 }}>Venta</span>
-                <strong style={{ fontSize: '1.2em' }}>${rate.venta}</strong>
-              </div>
-            </div>
-            
-            <small style={{ display: 'block', marginTop: '10px', fontSize: '0.7em', color: '#888' }}>
-              Actualizado: {new Date(rate.fechaActualizacion).toLocaleTimeString()}
-            </small>
-          </div>
-        ))}
-      
-      </div>
-    </div>
+    <section className="card">
+      <h2>💵 Cotizaciones del día</h2>
+
+      {status === 'loading' && !rates && <p className="muted" role="status">Cargando cotizaciones…</p>}
+      {status === 'error' && <ErrorMessage message={error} onRetry={load} />}
+
+      {rates && (
+        <ul className="rates-grid" aria-busy={status === 'loading'}>
+          {rates.map((rate) => {
+            const isSelected = rate.casa === selected;
+            return (
+              <li
+                key={rate.casa}
+                className={`rate-card${isSelected ? ' rate-card--selected' : ''}`}
+                aria-current={isSelected ? 'true' : undefined}
+              >
+                <h3 className="rate-card__title">{isDollarType(rate.casa) ? dollarLabel(rate.casa) : rate.nombre}</h3>
+                <dl className="rate-card__prices">
+                  <div>
+                    <dt>Compra</dt>
+                    <dd>{formatMoney(rate.compra)}</dd>
+                  </div>
+                  <div>
+                    <dt>Venta</dt>
+                    <dd>{formatMoney(rate.venta)}</dd>
+                  </div>
+                </dl>
+                <small className="muted">Actualizado: {formatDateTime(rate.fechaActualizacion)}</small>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
   );
 }

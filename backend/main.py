@@ -1,8 +1,10 @@
 import asyncio
+import os
 import time
 from contextlib import asynccontextmanager
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from statistics import mean
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query
@@ -24,6 +26,21 @@ DOLLAR_TYPES = {"oficial", "blue", "bolsa", "contadoconliqui", "mayorista", "cri
 # User-friendly aliases -> canonical casa.
 DOLLAR_ALIASES = {"mep": "bolsa", "ccl": "contadoconliqui"}
 
+# Argentina time (UTC-3 year-round; fallback avoids requiring tzdata on Windows).
+try:
+    AR_TZ = ZoneInfo("America/Argentina/Buenos_Aires")
+except ZoneInfoNotFoundError:
+    AR_TZ = timezone(timedelta(hours=-3))
+
+DEFAULT_CORS_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+]
+CORS_ORIGINS = [
+    o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()
+] or DEFAULT_CORS_ORIGINS
 # Non-dollar currencies available at dolarapi.com/v1/cotizaciones/{code}.
 OTHER_CURRENCIES = {"eur", "brl", "clp", "uyu"}
 SUPPORTED_CURRENCIES = {"ars", "usd"} | OTHER_CURRENCIES
@@ -42,8 +59,7 @@ app = FastAPI(title="Currency API Argentina", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],  # React dev server
-    allow_credentials=True,
+    allow_origins=CORS_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -97,15 +113,16 @@ async def fetch_rate(path: str):
 
 # casa -> (fetched_at monotonic, [(date, venta), ...])
 _history_cache: dict[str, tuple[float, list[tuple[date, float]]]] = {}
-_history_lock = asyncio.Lock()
+_history_locks: dict[str, asyncio.Lock] = {}
 
 
-def history_floor() -> date:
-    today = date.today()
+def history_floor(today: date | None = None) -> date:
+    """Oldest selectable date (HISTORY_MAX_YEARS back in Argentina local time)."""
+    ref = today or datetime.now(AR_TZ).date()
     try:
-        return today.replace(year=today.year - HISTORY_MAX_YEARS)
+        return ref.replace(year=ref.year - HISTORY_MAX_YEARS)
     except ValueError:  # Feb 29 -> Feb 28
-        return today.replace(year=today.year - HISTORY_MAX_YEARS, day=28)
+        return ref.replace(year=ref.year - HISTORY_MAX_YEARS, day=28)
 
 
 async def get_history(casa: str) -> list[tuple[date, float]]:
@@ -114,7 +131,8 @@ async def get_history(casa: str) -> list[tuple[date, float]]:
     if cached and time.monotonic() - cached[0] < CACHE_TTL_SECONDS:
         return cached[1]
 
-    async with _history_lock:
+    lock = _history_locks.setdefault(casa, asyncio.Lock())
+    async with lock:
         # Another request may have refreshed the cache while we waited.
         cached = _history_cache.get(casa)
         if cached and time.monotonic() - cached[0] < CACHE_TTL_SECONDS:
@@ -125,9 +143,13 @@ async def get_history(casa: str) -> list[tuple[date, float]]:
         floor = history_floor()
         series = []
         for d in data:
+            venta = d.get("venta")
+            if venta is None or isinstance(venta, bool):
+                continue
             day = date.fromisoformat(d["fecha"])
             if day >= floor:
-                series.append((day, d["venta"]))
+                series.append((day, venta))
+        series.sort(key=lambda item: item[0])
         _history_cache[casa] = (time.monotonic(), series)
         return series
 
@@ -198,11 +220,26 @@ async def convert(
     origin, target = normalize_currency(origin), normalize_currency(target)
     casa = normalize_dollar_type(dollar_type)
 
+    if origin == target:
+        rounded = round(amount, 2)
+        return {
+            "from": f"{amount} {origin.upper()}",
+            "to": f"{rounded} {target.upper()}",
+            "result": rounded,
+            "using_dollar_type": casa,
+        }
+
     async def ars_rate(currency: str, field: str) -> float:
         if currency == "ars":
             return 1.0
         data = await fetch_rate(currency_path(currency, casa))
-        return data[field]
+        rate = data.get(field)
+        if rate is None or isinstance(rate, bool) or rate <= 0:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Upstream rate unavailable for {currency.upper()} ({casa}).",
+            )
+        return float(rate)
 
     rate_origin_ars, rate_target_ars = await asyncio.gather(
         ars_rate(origin, "compra"),

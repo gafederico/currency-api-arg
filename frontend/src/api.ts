@@ -6,8 +6,8 @@ export interface DollarRate {
   moneda: string;
   casa: string;
   nombre: string;
-  compra: number;
-  venta: number;
+  compra: number | null;
+  venta: number | null;
   fechaActualizacion: string;
 }
 

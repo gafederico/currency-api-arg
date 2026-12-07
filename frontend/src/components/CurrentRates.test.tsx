@@ -61,4 +61,20 @@ describe('CurrentRates', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Actualizar cotizaciones' }));
     expect(fetch).toHaveBeenCalledTimes(2);
   });
+
+  it('handles null compra and zero oficial venta safely', async () => {
+    mockFetch(
+      jsonResponse([
+        { moneda: 'USD', casa: 'oficial', nombre: 'Oficial', compra: 0, venta: 0, fechaActualizacion: 'invalid' },
+        { moneda: 'USD', casa: 'tarjeta', nombre: 'Tarjeta', compra: null, venta: 1600, fechaActualizacion: '2026-11-16T11:00:00.000Z' },
+      ]),
+    );
+    render(<CurrentRates selected="tarjeta" onSelect={() => {}} />);
+
+    const hero = await screen.findByRole('article', { name: 'Dólar Tarjeta' });
+    expect(text(hero)).toContain('$ 1.600,00');
+    expect(text(hero)).toContain('Compra—');
+    expect(text(hero)).toContain('Spread—');
+    expect(text(hero)).not.toContain('NaN');
+  });
 });

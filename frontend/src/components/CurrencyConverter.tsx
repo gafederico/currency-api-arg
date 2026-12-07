@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { convert, type ConvertResponse } from '../api';
 import { CURRENCIES, dollarLabel, type CurrencyCode, type DollarType } from '../constants';
 import { useRequest } from '../hooks/useRequest';
@@ -48,6 +48,8 @@ export function CurrencyConverter({ dollarType }: Props) {
   const [target, setTarget] = useState<CurrencyCode>('ARS');
   const [swapTurns, setSwapTurns] = useState(0);
   const { status, data, error, run, reset } = useRequest<Converted>();
+  const mountedRef = useRef(false);
+  const prevAmountRef = useRef(amount);
 
   const value = parseAmount(amount);
   const validation =
@@ -57,22 +59,34 @@ export function CurrencyConverter({ dollarType }: Props) {
         ? 'Elegí dos monedas distintas.'
         : null;
 
-  // Live conversion, debounced while typing.
+  const execute = useCallback(() => {
+    if (value === null || validation) return;
+    run(async (signal) => ({
+      ...(await convert({ amount: value, origin, target, dollarType }, signal)),
+      amount: value,
+      origin,
+      target,
+    }));
+  }, [value, origin, target, dollarType, validation, run]);
+
+  // Debounce while typing the amount (and on initial mount); run immediately on select/swap changes.
   useEffect(() => {
+    const amountChanged = prevAmountRef.current !== amount;
+    prevAmountRef.current = amount;
+    const isInitial = !mountedRef.current;
+    mountedRef.current = true;
+
     if (value === null || validation) {
       reset();
       return;
     }
-    const id = setTimeout(() => {
-      run(async (signal) => ({
-        ...(await convert({ amount: value, origin, target, dollarType }, signal)),
-        amount: value,
-        origin,
-        target,
-      }));
-    }, CONVERT_DEBOUNCE_MS);
+    if (!isInitial && !amountChanged) {
+      execute();
+      return;
+    }
+    const id = setTimeout(execute, CONVERT_DEBOUNCE_MS);
     return () => clearTimeout(id);
-  }, [value, origin, target, dollarType, validation, run, reset]);
+  }, [amount, value, validation, execute, reset]);
 
   const swap = () => {
     setOrigin(target);
@@ -124,7 +138,7 @@ export function CurrencyConverter({ dollarType }: Props) {
 
         <div className={`converter__result${loading ? ' is-refreshing' : ''}`} aria-live="polite" aria-busy={loading}>
           {validation && <ErrorMessage message={validation} />}
-          {status === 'error' && <ErrorMessage message={error} />}
+          {status === 'error' && <ErrorMessage message={error} onRetry={execute} />}
 
           {data && !validation && (
             <>

@@ -15,7 +15,7 @@ interface Props {
 const rateName = (rate: DollarRate) => (isDollarType(rate.casa) ? dollarLabel(rate.casa) : rate.nombre);
 
 function GapBadge({ rate, oficial }: { rate: DollarRate; oficial?: DollarRate }) {
-  if (!oficial) return null;
+  if (!oficial || oficial.venta == null || oficial.venta <= 0 || rate.venta == null) return null;
   if (rate.casa === 'oficial') return <span className="badge badge--neutral">Referencia</span>;
   const gap = rate.venta / oficial.venta - 1;
   return (
@@ -49,10 +49,11 @@ export function CurrentRates({ selected, onSelect }: Props) {
   const loading = status === 'loading';
   const oficial = rates?.find((r) => r.casa === 'oficial');
   const hero = rates?.find((r) => r.casa === selected) ?? rates?.[0];
-  const lastUpdate = rates?.reduce<string | null>(
-    (latest, r) => (!latest || r.fechaActualizacion > latest ? r.fechaActualizacion : latest),
-    null,
-  );
+  const lastUpdate = rates?.reduce<string | null>((latest, r) => {
+    const ts = Date.parse(r.fechaActualizacion);
+    if (Number.isNaN(ts)) return latest;
+    return !latest || ts > Date.parse(latest) ? r.fechaActualizacion : latest;
+  }, null);
 
   return (
     <section className="panel" aria-labelledby="rates-title">
@@ -91,21 +92,23 @@ export function CurrentRates({ selected, onSelect }: Props) {
               <GapBadge rate={hero} oficial={oficial} />
             </div>
             <div className="hero__price">
-              <AnimatedMoney value={hero.venta} />
+              {hero.venta != null ? <AnimatedMoney value={hero.venta} /> : <span className="num">—</span>}
               <span className="hero__unit">venta</span>
             </div>
             <dl className="hero__meta">
               <div>
                 <dt>Compra</dt>
-                <dd className="num">{formatMoney(hero.compra)}</dd>
+                <dd className="num">{hero.compra != null ? formatMoney(hero.compra) : '—'}</dd>
               </div>
               <div>
                 <dt>Spread</dt>
-                <dd className="num">{formatMoney(hero.venta - hero.compra)}</dd>
+                <dd className="num">
+                  {hero.venta != null && hero.compra != null ? formatMoney(hero.venta - hero.compra) : '—'}
+                </dd>
               </div>
               <div>
                 <dt>Actualizado</dt>
-                <dd className="num">{formatTime(hero.fechaActualizacion)} hs</dd>
+                <dd className="num">{formatTime(hero.fechaActualizacion) || '—'} hs</dd>
               </div>
             </dl>
           </article>
@@ -127,8 +130,10 @@ export function CurrentRates({ selected, onSelect }: Props) {
                       <span className="rate__name">{rateName(rate)}</span>
                       <GapBadge rate={rate} oficial={oficial} />
                     </span>
-                    <span className="rate__price num">{formatMoney(rate.venta)}</span>
-                    <span className="rate__sub muted num">Compra {formatMoney(rate.compra)}</span>
+                    <span className="rate__price num">{rate.venta != null ? formatMoney(rate.venta) : '—'}</span>
+                    <span className="rate__sub muted num">
+                      Compra {rate.compra != null ? formatMoney(rate.compra) : '—'}
+                    </span>
                   </button>
                 </li>
               );

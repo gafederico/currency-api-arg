@@ -104,11 +104,16 @@ describe('HistoricalAverage', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  it('shows the backend error message', async () => {
-    mockFetch(jsonResponse({ detail: 'No records found.' }, 404));
+  it('shows the backend error message and retries on demand', async () => {
+    const fetch = mockFetch(jsonResponse({ detail: 'No records found.' }, 404), jsonResponse(AVERAGE));
     render(<HistoricalAverage dollarType="oficial" />);
 
     expect(await screen.findByRole('alert')).toHaveTextContent('No records found.');
+    await userEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
+
+    expect(await screen.findByText(/1\.550,00/)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it('refetches when the global dollar type changes', async () => {

@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { AreaChart } from './AreaChart';
@@ -36,5 +36,14 @@ describe('AreaChart', () => {
   it('renders a single point without crashing', () => {
     render(<AreaChart points={[POINTS[0]]} label="Dólar Blue" />);
     expect(screen.getByRole('img')).toBeInTheDocument();
+  });
+
+  it('shows tooltip on pointerDown for touch devices', () => {
+    render(<AreaChart points={POINTS} label="Dólar Blue" />);
+    const plot = screen.getByRole('img');
+    plot.getBoundingClientRect = () => ({ left: 0, width: 100 } as DOMRect);
+
+    fireEvent.pointerDown(plot, { clientX: 50 });
+    expect(screen.getByRole('status')).toHaveTextContent(/1\.550,00.*15\/11\/2026/);
   });
 });

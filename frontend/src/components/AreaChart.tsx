@@ -95,6 +95,7 @@ export function AreaChart({ points: rawPoints, label }: Props) {
           tabIndex={0}
           role="img"
           aria-label={description}
+          onPointerDown={onPointerMove}
           onPointerMove={onPointerMove}
           onPointerLeave={() => setActive(null)}
           onKeyDown={onKeyDown}

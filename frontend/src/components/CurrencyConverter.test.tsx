@@ -93,10 +93,31 @@ describe('CurrencyConverter', () => {
     expect(screen.getByLabelText('A')).toHaveValue('USD');
   });
 
-  it('shows backend errors', async () => {
-    mockFetch(jsonResponse({ detail: 'Upstream rates service timed out.' }, 504));
+  it('shows backend errors and retries on demand', async () => {
+    const fetch = mockFetch(
+      jsonResponse({ detail: 'Upstream rates service timed out.' }, 504),
+      jsonResponse(RESULT),
+    );
     render(<CurrencyConverter dollarType="oficial" />);
 
     expect(await screen.findByRole('alert')).toHaveTextContent('timed out');
+    await userEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
+
+    expect(await screen.findByText(/157\.830,00/)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('converts immediately without debounce when swapping currencies', async () => {
+    const fetch = mockFetch(jsonResponse(RESULT));
+    render(<CurrencyConverter dollarType="oficial" />);
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Invertir monedas' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(Object.fromEntries(requestedUrl(fetch, 1).searchParams)).toMatchObject({
+      origin: 'ARS',
+      target: 'USD',
+    });
   });
 });

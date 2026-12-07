@@ -7,12 +7,14 @@ import { prefersMotion } from '../utils';
  */
 export function useAnimatedNumber(target: number, duration = 650): number {
   const [display, setDisplay] = useState<number | null>(null);
-  const fromRef = useRef(target);
+  const currentRef = useRef(target);
 
   useEffect(() => {
-    const from = fromRef.current;
-    fromRef.current = target;
-    if (from === target || !prefersMotion()) return;
+    const from = currentRef.current;
+    if (from === target || !prefersMotion()) {
+      currentRef.current = target;
+      return;
+    }
 
     let raf = 0;
     const start = performance.now();
@@ -20,9 +22,12 @@ export function useAnimatedNumber(target: number, duration = 650): number {
       const t = Math.min(1, (now - start) / duration);
       if (t < 1) {
         const eased = 1 - (1 - t) ** 3;
-        setDisplay(from + (target - from) * eased);
+        const next = from + (target - from) * eased;
+        currentRef.current = next;
+        setDisplay(next);
         raf = requestAnimationFrame(tick);
       } else {
+        currentRef.current = target;
         setDisplay(null);
       }
     };

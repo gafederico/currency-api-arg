@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { getAverage, type AverageResponse } from '../api';
 import { HISTORY_MAX_YEARS, dollarLabel, type DollarType } from '../constants';
 import { useRequest } from '../hooks/useRequest';
@@ -37,10 +37,15 @@ export function HistoricalAverage({ dollarType }: Props) {
   const [formError, setFormError] = useState<string | null>(null);
   const { status, data, error, run } = useRequest<AverageResponse>();
 
+  const load = useCallback(
+    () => run((signal) => getAverage({ dateStart: query.start, dateEnd: query.end, type: dollarType }, signal)),
+    [query, dollarType, run],
+  );
+
   // Fetch whenever the committed range or the global dollar type changes.
   useEffect(() => {
-    run((signal) => getAverage({ dateStart: query.start, dateEnd: query.end, type: dollarType }, signal));
-  }, [query, dollarType, run]);
+    load();
+  }, [load]);
 
   const choosePreset = (id: PresetId, months: number) => {
     const range = presetRange(months);
@@ -116,7 +121,7 @@ export function HistoricalAverage({ dollarType }: Props) {
       </form>
 
       {formError && <ErrorMessage message={formError} />}
-      {status === 'error' && <ErrorMessage message={error} />}
+      {status === 'error' && <ErrorMessage message={error} onRetry={load} />}
 
       {loading && !data && (
         <div aria-hidden="true">

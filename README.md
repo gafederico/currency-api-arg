@@ -68,7 +68,7 @@ cd frontend
 npm install
 ```
 
-The frontend calls the API at `http://127.0.0.1:8000` by default. To point it elsewhere, copy `frontend/.env.example` to `frontend/.env.local` and set `VITE_API_URL`.
+The frontend calls the API at `http://127.0.0.1:8000` by default. To point it elsewhere, copy `frontend/.env.example` to `frontend/.env.local` and set `VITE_API_URL`. If you serve the frontend from a different origin, set `CORS_ORIGINS` (comma-separated) on the backend.
 
 ---
 
@@ -152,6 +152,7 @@ Most tests are integration tests that call dolarapi.com and argentinadatos.com, 
 cd backend
 pip install pytest
 pytest -s
+pytest -m "not integration"  # offline unit tests only
 ```
 
 ### Frontend

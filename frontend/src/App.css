@@ -731,7 +731,7 @@
   white-space: nowrap;
 }
 
-.chart__x span:first-child {
+.chart__x span:first-child:not(:last-child) {
   transform: none;
 }
 

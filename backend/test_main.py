@@ -1,10 +1,10 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
 import main
-from main import app
+from main import AR_TZ, app
 
 
 @pytest.fixture
@@ -17,6 +17,7 @@ async def ac():
 
 # --- Integration tests (hit dolarapi.com / argentinadatos.com) ---------------
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_get_current_oficial(ac):
     response = await ac.get("/current?type=oficial")
@@ -27,6 +28,7 @@ async def test_get_current_oficial(ac):
     assert data["moneda"] == "USD"
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 @pytest.mark.parametrize("alias,casa", [("mep", "bolsa"), ("ccl", "contadoconliqui"), ("MEP", "bolsa")])
 async def test_get_current_aliases(ac, alias, casa):
@@ -36,6 +38,7 @@ async def test_get_current_aliases(ac, alias, casa):
     assert response.json()["casa"] == casa
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 @pytest.mark.parametrize("currency", ["eur", "brl", "clp", "uyu"])
 async def test_get_current_other_currencies(ac, currency):
@@ -45,6 +48,7 @@ async def test_get_current_other_currencies(ac, currency):
     assert response.json()["moneda"] == currency.upper()
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_get_average_blue(ac):
     response = await ac.get("/average?dateStart=2024-01-01&dateEnd=2024-01-10&type=blue")
@@ -55,6 +59,7 @@ async def test_get_average_blue(ac):
     assert data["type"] == "blue"
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_get_average_alias_uses_canonical_type(ac):
     response = await ac.get("/average?dateStart=2024-01-01&dateEnd=2024-01-10&type=mep")
@@ -63,16 +68,20 @@ async def test_get_average_alias_uses_canonical_type(ac):
     assert response.json()["type"] == "bolsa"
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_convert_usd_to_ars(ac):
-    response = await ac.get("/convert?amount=100&origin=USD&target=ARS&type=oficial")
+    response = await ac.get("/convert?amount=100&origin=USD&target=ARS&dollar_type=oficial")
 
     assert response.status_code == 200
     data = response.json()
     assert "to" in data
     assert "ARS" in data["to"]
+    assert data["result"] > 0
+    assert data["using_dollar_type"] == "oficial"
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 @pytest.mark.parametrize("origin,target", [("BRL", "ARS"), ("CLP", "USD"), ("UYU", "EUR")])
 async def test_convert_other_currencies(ac, origin, target):
@@ -102,7 +111,8 @@ async def test_average_rejects_inverted_range(ac):
 @pytest.mark.anyio
 async def test_average_rejects_dates_older_than_limit(ac):
     too_old = main.history_floor() - timedelta(days=1)
-    response = await ac.get(f"/average?dateStart={too_old}&dateEnd={date.today()}")
+    today_ar = datetime.now(AR_TZ).date()
+    response = await ac.get(f"/average?dateStart={too_old}&dateEnd={today_ar}")
     assert response.status_code == 422
     assert "4 years" in response.json()["detail"]
 
@@ -125,7 +135,7 @@ async def test_convert_validation(ac, query):
 def fake_upstream(monkeypatch):
     """Replace get_json with a fake; returns the list of requested URLs."""
     calls = []
-    today = date.today().isoformat()
+    today = datetime.now(AR_TZ).date().isoformat()
 
     async def fake_get_json(url):
         calls.append(url)
@@ -142,12 +152,13 @@ def fake_upstream(monkeypatch):
 
 @pytest.mark.anyio
 async def test_history_is_cached_and_trimmed(ac, fake_upstream):
-    url = f"/average?dateStart={main.history_floor()}&dateEnd={date.today()}&type=blue"
+    today_ar = datetime.now(AR_TZ).date()
+    url = f"/average?dateStart={main.history_floor()}&dateEnd={today_ar}&type=blue"
     first = await ac.get(url)
     second = await ac.get(url)
 
     assert first.status_code == second.status_code == 200
-    today = date.today().isoformat()
+    today = today_ar.isoformat()
     assert first.json() == {
         "average": 300,
         "days": 2,
@@ -158,6 +169,58 @@ async def test_history_is_cached_and_trimmed(ac, fake_upstream):
     }
     assert fake_upstream == [f"{main.HISTORICAL_URL}/blue"]  # fetched once, per-casa endpoint
     assert all(day >= main.history_floor() for day, _ in main._history_cache["blue"][1])
+
+
+@pytest.mark.anyio
+async def test_history_skips_null_values_and_sorts_chronologically(ac, monkeypatch):
+    today_ar = datetime.now(AR_TZ).date()
+    yesterday = (today_ar - timedelta(days=1)).isoformat()
+    today = today_ar.isoformat()
+
+    async def fake_get_json(url):
+        return [
+            {"casa": "blue", "compra": 1, "venta": 300, "fecha": today},
+            {"casa": "blue", "compra": 1, "venta": None, "fecha": yesterday},
+            {"casa": "blue", "compra": 1, "venta": 100, "fecha": yesterday},
+        ]
+
+    monkeypatch.setattr(main, "get_json", fake_get_json)
+    monkeypatch.setattr(main, "_history_cache", {})
+
+    response = await ac.get(f"/average?dateStart={yesterday}&dateEnd={today}&type=blue")
+    assert response.status_code == 200
+    assert response.json()["series"] == [
+        {"date": yesterday, "value": 100},
+        {"date": today, "value": 300},
+    ]
+
+
+@pytest.mark.anyio
+async def test_convert_same_currency_skips_upstream(ac, monkeypatch):
+    async def boom(url):
+        raise AssertionError(f"Unexpected upstream call: {url}")
+
+    monkeypatch.setattr(main, "get_json", boom)
+    response = await ac.get("/convert?amount=100&origin=USD&target=USD&dollar_type=mep")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "from": "100.0 USD",
+        "to": "100.0 USD",
+        "result": 100.0,
+        "using_dollar_type": "bolsa",
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bad_value", [None, 0, -10])
+async def test_convert_unavailable_upstream_rate_is_502(ac, monkeypatch, bad_value):
+    async def fake_get_json(url):
+        return {"compra": bad_value, "venta": bad_value}
+
+    monkeypatch.setattr(main, "get_json", fake_get_json)
+    response = await ac.get("/convert?amount=100&origin=USD&target=ARS&dollar_type=tarjeta")
+    assert response.status_code == 502
 
 
 @pytest.mark.anyio
